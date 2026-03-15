@@ -9,27 +9,28 @@ from __future__ import annotations
 from pathlib import Path
 from typing import List
 
+from timesfm_cn_forecast.config import MARKET_DUCKDB, INDEX_DUCKDB, LOCAL_MODEL_DIR
+
 REQUIRED_FILES = [
-    "data/market.duckdb",
-    "data/index_market.duckdb",
+    MARKET_DUCKDB,
+    INDEX_DUCKDB,
     "timesfm_autoresearch/experiment.py",
-    "local_timesfm_model/model.safetensors",
+    LOCAL_MODEL_DIR + "/model.safetensors",
 ]
 
 
 def check_prerequisites(base_dir: str = ".") -> List[str]:
     """返回所有缺失项列表，空列表表示全部就绪。"""
-    base = Path(base_dir)
     missing = []
     for f in REQUIRED_FILES:
-        if not (base / f).exists():
+        if not Path(f).exists():
             missing.append(f)
     return missing
 
 
 def get_group_symbols(
     group: str,
-    index_duckdb: str = "data/index_market.duckdb",
+    index_duckdb: str = INDEX_DUCKDB,
     min_days: int = 200,
 ) -> List[str]:
     """
@@ -61,8 +62,7 @@ def get_group_symbols(
         # 过滤数据不足的股票（从 market.duckdb 的 daily_data 表检查）
         # index_constituents.code 是裸代码（如 002625），daily_data.symbol 是带前缀（如 sz002625）
         from timesfm_cn_forecast.providers import normalize_symbol
-        market_db = str(Path(index_duckdb).parent / "market.duckdb")
-        market_con = duckdb.connect(market_db, read_only=True)
+        market_con = duckdb.connect(MARKET_DUCKDB, read_only=True)
         try:
             result = []
             for sym in symbols:

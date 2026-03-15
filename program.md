@@ -279,13 +279,12 @@ print_top_k_table(results, k=10)
 from timesfm_autoresearch.setup import check_prerequisites, get_group_symbols
 
 # 检查前置条件（返回缺失文件列表，空 = 就绪）
-missing = check_prerequisites(".")
+missing = check_prerequisites()
 
 # 读取指数成分股（自动过滤数据不足的股票）
 symbols = get_group_symbols(
-    group="HS300",                          # 指数代码（见 index_info 表）
-    index_duckdb="data/index_market.duckdb",
-    min_days=200,                           # 最少交易日数
+    group="HS300",    # 指数代码（见 index_info 表）
+    min_days=200,     # 最少交易日数
 )
 # 返回带前缀的股票代码列表，如 ["sz002594", "sh600519", ...]
 ```

@@ -16,12 +16,10 @@ from typing import List, Optional
 
 import pandas as pd
 
+from timesfm_cn_forecast.config import MARKET_DUCKDB
 from timesfm_cn_forecast.providers import DataRequest, load_historical_data
 from timesfm_cn_forecast.score import calculate_roi_score
 from timesfm_autoresearch.experiment import ExperimentResult, run_experiment
-
-# 写死数据路径，experiment.py 不需要关心
-_DUCKDB_PATH = "data/market.duckdb"
 
 
 @dataclass
@@ -48,7 +46,7 @@ def _load_stock(symbol: str) -> Optional[pd.DataFrame]:
         req = DataRequest(
             provider="duckdb",
             symbol=symbol,
-            duckdb_path=_DUCKDB_PATH,
+            duckdb_path=MARKET_DUCKDB,
             kline=True,
             value_column="close",
         )
