@@ -44,7 +44,7 @@ FEATURE_SET  = "basic"   # "basic" | "technical" | "structural" | "full"
 CONTEXT_LEN  = 60        # 训练和推理时的上下文长度
 TRAIN_DAYS   = 60        # 用于训练 adapter 的历史天数（0 = 全量）
 HORIZON      = 1         # 预测天数: 1 或 5
-TEST_DAYS    = 40        # 回测评估天数
+TEST_DAYS    = 60        # 回测评估天数
 
 # 训练数据来源：
 #   "single" — 只用目标股票自身的历史数据训练
