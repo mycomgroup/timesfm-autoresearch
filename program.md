@@ -11,9 +11,8 @@ AI Agent 自主循环实验系统。类比 autoresearch/train.py 模式：Agent 
 autoresearch/
 ├── program.md                        ← 本文件，Agent 指导手册
 ├── timesfm_autoresearch/             ← 实验层（Agent 修改区）
-│   ├── experiment.py                 ← ★ Agent 唯一可修改的主文件
-│   ├── finetuning.py                 ← Agent 也可修改（训练逻辑）
-│   ├── evaluate.py                   ← 固定：调用 experiment，返回 StockResult
+│   ├── experiment.py                 ← ★ Agent 唯一可修改的文件
+│   ├── evaluate.py                   ← 固定：数据加载 + 调用 experiment + 打分
 │   ├── log.py                        ← 固定：results.tsv / top_k CSV
 │   └── setup.py                      ← 固定：环境检查、成分股读取
 ├── timesfm_cn_forecast/              ← 基础设施层（只读，不修改）
@@ -63,25 +62,40 @@ ROI_Score = 0.7 * ROI + 0.2 * WinRate - 0.1 * (horizon / 5)
 
 ### `timesfm_autoresearch/experiment.py` ★ 主战场
 
-这是 Agent 唯一可以自由修改的文件。类比 autoresearch 的 `train.py`。
+这是 Agent **唯一可以修改**的文件。所有实验策略都在这里。
 
 **可修改的超参数（顶部常量）：**
 
 ```python
-FEATURE_SET = "basic"   # "basic" | "technical" | "structural" | "full"
-CONTEXT_LEN = 60        # 训练和推理时的上下文长度
-TRAIN_DAYS  = 60        # 用于训练 adapter 的历史天数
-HORIZON     = 1         # 预测天数：1 或 5
-TEST_DAYS   = 20        # 回测评估天数
-TRAIN_SOURCE = "single" # "single"（目标股票自身）| "group"（分组联合训练）
+FEATURE_SET  = "basic"   # "basic" | "technical" | "structural" | "full"
+CONTEXT_LEN  = 60        # 训练和推理时的上下文长度
+TRAIN_DAYS   = 60        # 用于训练 adapter 的历史天数（0 = 全量）
+HORIZON      = 1         # 预测天数：1 或 5
+TEST_DAYS    = 20        # 回测评估天数
+TRAIN_SOURCE = "single"  # "single"（目标股票自身）| "group"（分组联合训练）
 ```
 
 **可修改的函数：**
 
+- `train_linear_adapter(X, y, base, feature_names, stock_code)` — 模型本身，可换 Ridge/非线性/集成
+- `_fit_adapter(frames, adapter_path, stock_code)` — 特征提取 + 调用训练
 - `_train_from_single(df, adapter_path)` — single 模式训练逻辑
-- `_train_from_group(group_symbols, duckdb_path, adapter_path)` — group 模式训练逻辑
-- `_fit_adapter(frames, adapter_path, stock_code)` — 特征提取 + 训练核心
-- `run_experiment(...)` — 整体实验流程（谨慎修改接口签名）
+- `_train_from_group(group_dfs, adapter_path)` — group 模式训练逻辑
+- `run_experiment(df_target, group, task_dir, group_dfs)` — 整体流程（保持返回 `ExperimentResult`）
+
+**接口约定（不要改签名）：**
+
+```python
+def run_experiment(
+    df_target: pd.DataFrame,   # 目标股票数据，由 evaluate.py 传入，不需要自己加载
+    group: str,
+    task_dir: Path,
+    group_dfs: Optional[List[pd.DataFrame]] = None,  # TRAIN_SOURCE="group" 时有值
+) -> ExperimentResult: ...
+```
+
+`df_target` 已经是干净的 DataFrame，列：`date, value, open, high, low, close, volume`。
+`df_target.attrs["symbol"]` 是股票代码。
 
 **代码级改动示例：**
 
@@ -89,27 +103,24 @@ TRAIN_SOURCE = "single" # "single"（目标股票自身）| "group"（分组联�
 # 1. 换特征集
 FEATURE_SET = "full"
 
-# 2. 自适应 context 长度（在 _fit_adapter 里搜索最优）
-for clen in [30, 60, 90, 128]:
-    ...
+# 2. 切换 group 训练
+TRAIN_SOURCE = "group"
 
-# 3. 换正则化（在 finetuning.py 里改 rcond）
+# 3. 换正则化（在 train_linear_adapter 里）
 coef, *_ = np.linalg.lstsq(X_aug, residuals, rcond=0.001)
 
-# 4. log-return 归一化
+# 4. 换成 Ridge 回归
+from sklearn.linear_model import Ridge
+model = Ridge(alpha=1.0).fit(X_scaled, residuals)
+coef = np.append(model.coef_, model.intercept_).astype(np.float32)
+
+# 5. log-return 归一化
 prices = np.log(df["value"].values + 1e-8)
 
-# 5. 切换 group 训练
-TRAIN_SOURCE = "group"
+# 6. 自适应 context 长度（在 run_experiment 里搜索）
+for clen in [30, 60, 90, 128]:
+    ...
 ```
-
-### `timesfm_autoresearch/finetuning.py`
-
-训练逻辑本身也是实验的一部分，可以修改：
-
-- `train_linear_adapter(...)` — 可以换成 Ridge、Lasso、非线性模型
-- `LinearAdapter.apply(...)` — 残差修正方式
-- `AdapterWeights` — 权重结构（增加字段需同步 save/load）
 
 ---
 
@@ -222,12 +233,11 @@ score = calculate_roi_score(
 ```python
 from timesfm_autoresearch.evaluate import evaluate_stock, evaluate_group, StockResult
 
-# 评估单只股票（自动处理超时）
+# 评估单只股票（自动加载数据 + 超时保护）
 result: StockResult = evaluate_stock(
     symbol="sz002594",
     group="HS300",
     task_dir=Path("outputs/HS300/sz002594"),
-    duckdb_path="data/market.duckdb",
     group_symbols=None,       # TRAIN_SOURCE="group" 时传入分组股票列表
     timeout_seconds=600,
 )
@@ -241,9 +251,11 @@ results: List[StockResult] = evaluate_group(
     symbols=["sz002594", "sh600519"],
     group="HS300",
     base_task_dir=Path("outputs"),
-    duckdb_path="data/market.duckdb",
+    group_symbols=None,       # 同上
 )
 ```
+
+注意：数据加载在 evaluate.py 内部完成，experiment.py 不需要也不应该自己加载数据。
 
 ### `timesfm_autoresearch/log.py`（固定，不修改）
 
@@ -276,33 +288,6 @@ symbols = get_group_symbols(
     min_days=200,                           # 最少交易日数
 )
 # 返回带前缀的股票代码列表，如 ["sz002594", "sh600519", ...]
-```
-
-### `timesfm_autoresearch/finetuning.py`（可修改）
-
-```python
-from timesfm_autoresearch.finetuning import (
-    train_linear_adapter, save_adapter, load_adapter,
-    AdapterWeights, LinearAdapter
-)
-
-# 训练线性残差适配器
-weights: AdapterWeights = train_linear_adapter(
-    train_X=X,              # np.ndarray shape (N, n_features)
-    train_y=y,              # np.ndarray shape (N,)，目标价格
-    train_base=base,        # np.ndarray shape (N,)，基础预测（通常 context[-1]）
-    context_len=60,
-    horizon_len=1,
-    feature_names=["base_pred", "last_price", ...],
-    stock_code="sz002594",  # 可选，仅用于日志
-)
-
-save_adapter(weights, "adapter.pth")
-weights = load_adapter("adapter.pth")
-
-# 手动应用适配器
-adapter = LinearAdapter(weights)
-residual = adapter.apply(features.reshape(1, -1))  # → np.ndarray shape (1,)
 ```
 
 ---
@@ -347,14 +332,14 @@ LOOP FOREVER:
 ## 规则
 
 **可以做：**
-- 修改 `experiment.py` 的任何内容：超参数、特征工程、训练策略、数据预处理
-- 修改 `finetuning.py`：换模型、换损失函数、换正则化
-- 切换 `TRAIN_SOURCE = "group"` 并传入 `group_symbols`
+- 修改 `experiment.py` 的任何内容：超参数、特征工程、训练策略、数据预处理、模型结构
+- 切换 `TRAIN_SOURCE = "group"`（evaluate.py 会自动传入 `group_dfs`）
 
 **不可以做：**
 - 修改 `timesfm_cn_forecast/` 下的任何文件
 - 修改 `evaluate.py`、`log.py`、`setup.py`
 - 修改 `data/` 下的数据库文件
+- 在 `experiment.py` 里自己加载数据（数据由 evaluate.py 传入）
 - 安装新的 Python 包（只能用 `pyproject.toml` 已有的依赖）
 
 **简洁原则**：同等效果下，代码越简单越好。删代码得到相同结果 = 胜利。

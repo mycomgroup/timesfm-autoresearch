@@ -42,8 +42,50 @@ except ImportError:
     TimesFM_2p5_200M_torch = None
     ForecastConfig = None
 
-from timesfm_autoresearch.finetuning import LinearAdapter, load_adapter
 from .features import FeatureExtractor
+
+# ---------------------------------------------------------------------------
+# Adapter 推理侧数据结构（训练侧在 experiment.py）
+# ---------------------------------------------------------------------------
+
+from dataclasses import dataclass
+from typing import List, Optional as _Opt
+
+@dataclass
+class AdapterWeights:
+    coef: np.ndarray
+    mean: np.ndarray
+    scale: np.ndarray
+    feature_names: List[str]
+    context_len: int
+    horizon_len: int
+    stock_code: _Opt[str] = None
+
+
+class LinearAdapter:
+    def __init__(self, weights: AdapterWeights):
+        self.weights = weights
+
+    def apply(self, features: np.ndarray) -> np.ndarray:
+        """应用残差修正，返回 shape (N,) 的残差数组。"""
+        scaled = (features - self.weights.mean) / self.weights.scale
+        ones = np.ones((scaled.shape[0], 1), dtype=np.float32)
+        X_aug = np.concatenate([scaled, ones], axis=1)
+        return X_aug @ self.weights.coef
+
+
+def load_adapter(path: str) -> AdapterWeights:
+    """从 .pth 文件加载适配器权重。"""
+    data = torch.load(path, map_location="cpu", weights_only=False)
+    return AdapterWeights(
+        coef=data["adapter_coef"],
+        mean=data["scaler_mean"],
+        scale=data["scaler_scale"],
+        feature_names=data["feature_names"],
+        context_len=data["context_len"],
+        horizon_len=data["horizon_len"],
+        stock_code=data.get("stock_code"),
+    )
 
 def 默认模型目录() -> str:
     env_model_path = os.environ.get("TIMESFM_MODEL_PATH")
