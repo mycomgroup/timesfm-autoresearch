@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 import torch
 from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import Ridge
 
 from timesfm_cn_forecast.backtest import run_backtest
 from timesfm_cn_forecast.features import FeatureExtractor, get_feature_names
@@ -223,8 +224,10 @@ def train_linear_adapter(
     X_scaled  = scaler.fit_transform(X)
     residuals = y - base
 
-    X_aug = np.concatenate([X_scaled, np.ones((X_scaled.shape[0], 1), dtype=np.float32)], axis=1)
-    coef, *_ = np.linalg.lstsq(X_aug, residuals, rcond=0.01)
+    # 使用 Ridge 回归替代最小二乘
+    model = Ridge(alpha=0.1, fit_intercept=True)  # 降低正则化强度
+    model.fit(X_scaled, residuals)
+    coef = np.append(model.coef_, model.intercept_).astype(np.float32)
 
     return AdapterWeights(
         coef=coef.astype(np.float32),
