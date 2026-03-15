@@ -26,5 +26,5 @@ results.tsv
 outputs/
 
 # Large model weights (local only)
-local_timesfm_model/model.safetensors
+local_timesfm_model/
 data/
