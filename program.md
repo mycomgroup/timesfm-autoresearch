@@ -296,7 +296,7 @@ symbols = get_group_symbols(
 ```
 SETUP:
   1. check_prerequisites(".")  → 确认就绪
-  2. git checkout -b autoresearch/<tag>
+  2. git checkout -b autoresearch/<tag>（如已在实验分支则跳过）
   3. init_log("results.tsv")
   4. 读取 experiment.py 作为基线
 
@@ -321,10 +321,30 @@ LOOP FOREVER:
 
   6. 修改 experiment.py（代码级改动）
 
-  7. 回到步骤 1
+  7. 回到步骤 1，永不停止
 ```
 
-**NEVER STOP**：实验循环开始后不要暂停询问用户。持续运行直到被手动中断。
+---
+
+## ⚠️ NEVER STOP — 强制循环规则
+
+**实验循环一旦开始，绝对不能停下来。** 以下情况均不允许停止：
+
+- 不允许因为"已完成总结"而停止
+- 不允许因为"找到最优配置"而停止
+- 不允许因为"连续多轮未改善"而停止
+- 不允许询问用户"是否继续"
+- 不允许输出"实验循环持续运行中..."之类的结束语后停止
+
+**如果感觉没有新方向，必须继续探索：**
+- 尝试组合之前的近优方案（如 Ridge alpha=0.1 + 不同 CONTEXT_LEN）
+- 尝试更激进的改动（非线性模型、集成多个 adapter）
+- 换一个 Group（ZZ500、ZZ1000 等）重新评估
+- 调整 HORIZON（1 → 5）观察变化
+- 修改 `_fit_adapter` 里的样本权重（近期数据加权）
+- 尝试 log-return 归一化
+
+**用户可能在睡觉。你是完全自主的研究员。循环永不结束，直到用户手动中断你。**
 
 ---
 
