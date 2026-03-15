@@ -10,6 +10,8 @@
 最终分数统一归一化，跨来源可直接比较。
 """
 
+from typing import List
+
 # group 训练相对 single 训练的稳定性溢价
 _GROUP_BONUS = 0.05
 
@@ -23,20 +25,7 @@ def calculate_roi_score(
     horizon: int,
     train_source: str = "single",
 ) -> float:
-    """计算 ROI_Score（含训练来源加分，归一化到统一量纲）。
-
-    Args:
-        roi:          回测 ROI，任意实数。
-        win_rate:     胜率，必须在 [0, 1]。
-        horizon:      预测天数，必须在 {1, 5}。
-        train_source: 训练数据来源，"single" 或 "group"。
-
-    Returns:
-        ROI_Score，保留 4 位小数。
-
-    Raises:
-        ValueError: 参数不合法时抛出。
-    """
+    """计算单只股票的 ROI_Score。"""
     if not (0.0 <= win_rate <= 1.0):
         raise ValueError(f"win_rate 必须在 [0,1]，实际: {win_rate}")
     if horizon not in {1, 5}:
@@ -47,3 +36,31 @@ def calculate_roi_score(
     base = 0.7 * roi + 0.2 * win_rate - 0.1 * (horizon / 5)
     bonus = _GROUP_BONUS if train_source == "group" else 0.0
     return round(base + bonus, 4)
+
+
+def calculate_group_score(roi_scores: List[float]) -> dict:
+    """
+    从一组股票的 ROI_Score 列表计算组级别聚合指标。
+
+    Returns:
+        dict with keys: mean, median, std, min, max, count
+    """
+    if not roi_scores:
+        return {"mean": 0.0, "median": 0.0, "std": 0.0, "min": 0.0, "max": 0.0, "count": 0}
+
+    n = len(roi_scores)
+    sorted_scores = sorted(roi_scores)
+    mean = sum(roi_scores) / n
+    mid = n // 2
+    median = sorted_scores[mid] if n % 2 else (sorted_scores[mid - 1] + sorted_scores[mid]) / 2
+    variance = sum((x - mean) ** 2 for x in roi_scores) / n
+    std = variance ** 0.5
+
+    return {
+        "mean":   round(mean, 4),
+        "median": round(median, 4),
+        "std":    round(std, 4),
+        "min":    round(sorted_scores[0], 4),
+        "max":    round(sorted_scores[-1], 4),
+        "count":  n,
+    }

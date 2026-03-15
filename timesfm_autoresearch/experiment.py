@@ -51,6 +51,14 @@ TEST_DAYS    = 60        # 回测评估天数
 #   "group"  — 用分组内所有股票的历史数据联合训练（需传入 group_dfs）
 TRAIN_SOURCE = "single"
 
+# 目标分组：Agent 可以修改这个列表来选择跑哪些指数
+# 可用指数代码见 data/index_market.duckdb 的 index_info 表
+# 常用：HS300（沪深300）、ZZ500（中证500）、ZZ1000（中证1000）
+TARGET_GROUPS = ["HS300"]
+
+# 每组随机抽样股票数（None = 全量，建议先用小样本快速验证）
+SAMPLE_SIZE = 10
+
 # ---------------------------------------------------------------------------
 # 数据结构
 # ---------------------------------------------------------------------------
@@ -179,7 +187,7 @@ def _train_from_group(group_dfs: List[pd.DataFrame], adapter_path: Path) -> None
 
 def _fit_adapter(frames: List[pd.DataFrame], adapter_path: Path, stock_code: Optional[str]) -> None:
     """从多个 DataFrame 提取样本并训练 adapter。"""
-    feature_names = get_feature_names(FEATURE_SET)
+    feature_names = get_feature_names(FEATURE_SET) + ["ma5", "ma10", "ma20", "volatility"]
     ohlcv_cols    = ["open", "high", "low", "close", "volume"]
     samples, targets, base_preds = [], [], []
 
@@ -193,6 +201,14 @@ def _fit_adapter(frames: List[pd.DataFrame], adapter_path: Path, stock_code: Opt
             base_pred  = ctx[-1]
             ohlcv_ctx  = ohlcv[i: i + CONTEXT_LEN] if ohlcv is not None else None
             feats      = FeatureExtractor.compute(ctx, base_pred, ohlcv_ctx, feature_names)
+
+            # 增强特征：添加多尺度统计量
+            ma5 = np.mean(ctx[-5:]) if len(ctx) >= 5 else ctx[-1]
+            ma10 = np.mean(ctx[-10:]) if len(ctx) >= 10 else ctx[-1]
+            ma20 = np.mean(ctx[-20:]) if len(ctx) >= 20 else ctx[-1]
+            volatility = np.std(ctx[-20:]) if len(ctx) >= 20 else 0.0
+            feats = np.append(feats, [ma5, ma10, ma20, volatility])
+
             samples.append(feats)
             targets.append(target)
             base_preds.append(base_pred)

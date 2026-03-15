@@ -22,7 +22,7 @@ import pandas as pd
 
 from timesfm_cn_forecast.config import MARKET_DUCKDB
 from timesfm_cn_forecast.providers import DataRequest, load_historical_data
-from timesfm_cn_forecast.score import calculate_roi_score
+from timesfm_cn_forecast.score import calculate_roi_score, calculate_group_score
 from timesfm_autoresearch.experiment import ExperimentResult, run_experiment
 
 
@@ -38,6 +38,20 @@ class StockResult:
     rmse: float
     status: str         # "keep" | "eval_failed" | "timeout" | "no_data"
     description: str
+
+
+@dataclass
+class GroupResult:
+    """组级别聚合结果，主要优化目标。"""
+    group: str
+    mean_roi_score: float   # 组内平均 ROI_Score（主指标）
+    median_roi_score: float
+    std_roi_score: float
+    min_roi_score: float
+    max_roi_score: float
+    n_stocks: int           # 有效股票数
+    n_total: int            # 总评估股票数
+    stock_results: List["StockResult"]
 
 
 # ---------------------------------------------------------------------------
@@ -207,6 +221,70 @@ def evaluate_group(
         )
         results.append(r)
     return results
+
+
+def evaluate_groups(
+    groups: List[str],
+    base_task_dir: Path,
+    sample_size: Optional[int] = None,
+    min_days: int = 200,
+    timeout_seconds: int = 600,
+    log_path: str = "results.tsv",
+    notes: str = "",
+) -> List[GroupResult]:
+    """
+    对多个指数分组批量评估，返回 GroupResult 列表（按组平均 ROI_Score 降序）。
+
+    这是主要评估入口。组平均 ROI_Score 是主优化目标，比个股更稳定。
+    groups 通常直接传 experiment.TARGET_GROUPS。
+    """
+    import random
+    from timesfm_autoresearch.setup import get_group_symbols
+
+    group_results = []
+    for group in groups:
+        symbols = get_group_symbols(group, min_days=min_days)
+        if not symbols:
+            print(f"[{group}] 未找到成分股，跳过。")
+            continue
+
+        if sample_size and sample_size < len(symbols):
+            random.seed(42)
+            symbols = random.sample(symbols, sample_size)
+
+        group_syms_full = get_group_symbols(group, min_days=min_days)
+        stock_results = evaluate_group(
+            symbols=symbols,
+            group=group,
+            base_task_dir=base_task_dir,
+            group_symbols=group_syms_full,
+            timeout_seconds=timeout_seconds,
+            log_path=log_path,
+            notes=notes,
+        )
+
+        keep = [r for r in stock_results if r.status == "keep"]
+        stats = calculate_group_score([r.roi_score for r in keep])
+
+        gr = GroupResult(
+            group=group,
+            mean_roi_score=stats["mean"],
+            median_roi_score=stats["median"],
+            std_roi_score=stats["std"],
+            min_roi_score=stats["min"],
+            max_roi_score=stats["max"],
+            n_stocks=stats["count"],
+            n_total=len(stock_results),
+            stock_results=stock_results,
+        )
+        group_results.append(gr)
+        print(
+            f"[{group}] mean={gr.mean_roi_score:.4f}  median={gr.median_roi_score:.4f}"
+            f"  std={gr.std_roi_score:.4f}  n={gr.n_stocks}/{gr.n_total}"
+        )
+
+    group_results.sort(key=lambda g: g.mean_roi_score, reverse=True)
+    return group_results
 
 
 # ---------------------------------------------------------------------------
