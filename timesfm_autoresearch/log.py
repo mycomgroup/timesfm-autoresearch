@@ -1,26 +1,32 @@
 """
 log.py — 固定日志管理（不修改）。
 
-负责 results.tsv 读写和 Top-K CSV 输出。
+负责 results.tsv / configs.tsv 读写和 Top-K CSV 输出。
 """
 
 from __future__ import annotations
 
 import csv
+import json
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from timesfm_autoresearch.evaluate import StockResult
 
 HEADER = "timestamp\tsymbol\tgroup\thorizon\troi\twin_rate\troi_score\trmse\tstatus\tdescription"
+CONFIG_HEADER = "timestamp\tround_num\tconfig_json\tnotes"
 
 
 def init_log(log_path: str) -> None:
-    """初始化 results.tsv，如果不存在则创建并写入表头。"""
+    """初始化 results.tsv 和 configs.tsv，如果不存在则创建并写入表头。"""
     p = Path(log_path)
     if not p.exists():
         p.write_text(HEADER + "\n", encoding="utf-8")
+
+    config_path = Path(log_path).with_suffix("").parent / "configs.tsv"
+    if not config_path.exists():
+        config_path.write_text(CONFIG_HEADER + "\n", encoding="utf-8")
 
 
 def append_result(log_path: str, result: StockResult, timestamp: Optional[str] = None) -> None:
@@ -40,6 +46,43 @@ def append_round_separator(log_path: str, round_num: int, best_roi_score: float)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     line = f"{ts}\t---ROUND_END---\t-\t-\t-\t-\t{best_roi_score:.4f}\t-\t-\tRound {round_num} ended, best={best_roi_score:.4f}"
     with open(log_path, "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+
+
+def append_round_config(
+    log_path: str,
+    round_num: int,
+    config: Dict[str, Any],
+    notes: str = "",
+) -> None:
+    """
+    将本轮实验配置写入 configs.tsv，便于追溯每轮探索了什么。
+
+    Args:
+        log_path:  results.tsv 的路径（configs.tsv 会放在同目录）
+        round_num: 轮次编号
+        config:    超参数字典，例如：
+                   {
+                     "FEATURE_SET": "basic",
+                     "CONTEXT_LEN": 60,
+                     "TRAIN_DAYS": 60,
+                     "HORIZON": 1,
+                     "TEST_DAYS": 60,
+                     "TRAIN_SOURCE": "single",
+                     "model": "Ridge(alpha=0.1)",
+                   }
+        notes:     本轮改动说明，如 "尝试 Ridge alpha=0.2，对比上轮 0.1"
+    """
+    config_path = Path(log_path).parent / "configs.tsv"
+    if not config_path.exists():
+        config_path.write_text(CONFIG_HEADER + "\n", encoding="utf-8")
+
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    config_json = json.dumps(config, ensure_ascii=False)
+    # notes 中的 tab/换行替换掉，避免破坏 TSV 格式
+    notes_clean = notes.replace("\t", " ").replace("\n", " ")
+    line = f"{ts}\t{round_num}\t{config_json}\t{notes_clean}"
+    with open(config_path, "a", encoding="utf-8") as f:
         f.write(line + "\n")
 
 

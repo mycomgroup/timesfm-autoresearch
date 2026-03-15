@@ -9,8 +9,12 @@ evaluate.py — 固定评估器（不修改）。
 
 from __future__ import annotations
 
+import importlib
+import inspect
+import json
 import signal
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
@@ -34,6 +38,49 @@ class StockResult:
     rmse: float
     status: str         # "keep" | "eval_failed" | "timeout" | "no_data"
     description: str
+
+
+# ---------------------------------------------------------------------------
+# 配置快照（自动，不需要 Agent 手动调用）
+# ---------------------------------------------------------------------------
+
+_CONFIG_KEYS = ["FEATURE_SET", "CONTEXT_LEN", "TRAIN_DAYS", "HORIZON", "TEST_DAYS", "TRAIN_SOURCE"]
+_CONFIG_HEADER = "timestamp\tround_num\tgroup\tconfig_json\tnotes\n"
+_round_counter: dict = {}  # group -> count，用于生成轮次编号
+
+
+def _snapshot_config(log_path: Path, group: str, notes: str = "") -> None:
+    """
+    自动从 experiment 模块读取当前超参数，追加到 configs.tsv。
+    每次 evaluate_group 调用时触发，无需 Agent 手动记录。
+    """
+    import timesfm_autoresearch.experiment as exp_mod
+    importlib.reload(exp_mod)  # 确保读到最新值（Agent 可能刚改过文件）
+
+    config = {k: getattr(exp_mod, k, None) for k in _CONFIG_KEYS}
+
+    # 尝试从源码提取 model 描述（Ridge/Lasso/etc.）
+    try:
+        src = inspect.getsource(exp_mod.train_linear_adapter)
+        for line in src.splitlines():
+            line = line.strip()
+            if "Ridge" in line or "Lasso" in line or "ElasticNet" in line or "lstsq" in line:
+                config["model"] = line[:120]
+                break
+    except Exception:
+        pass
+
+    config_path = log_path.parent / "configs.tsv"
+    if not config_path.exists():
+        config_path.write_text(_CONFIG_HEADER, encoding="utf-8")
+
+    _round_counter[group] = _round_counter.get(group, 0) + 1
+    round_num = _round_counter[group]
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    notes_clean = notes.replace("\t", " ").replace("\n", " ")
+    line = f"{ts}\t{round_num}\t{group}\t{json.dumps(config, ensure_ascii=False)}\t{notes_clean}\n"
+    with open(config_path, "a", encoding="utf-8") as f:
+        f.write(line)
 
 
 # ---------------------------------------------------------------------------
@@ -139,8 +186,15 @@ def evaluate_group(
     base_task_dir: Path,
     group_symbols: Optional[List[str]] = None,
     timeout_seconds: int = 600,
+    log_path: str = "results.tsv",
+    notes: str = "",
 ) -> List[StockResult]:
-    """对一个 group 内所有股票逐只评估，返回结果列表。"""
+    """对一个 group 内所有股票逐只评估，返回结果列表。
+    
+    每次调用时自动快照当前 experiment.py 的超参数到 configs.tsv，无需手动记录。
+    notes 可选，用于描述本轮改动（如 "尝试 Ridge alpha=0.2"）。
+    """
+    _snapshot_config(Path(log_path), group, notes=notes)
     results = []
     for sym in symbols:
         task_dir = base_task_dir / group / sym

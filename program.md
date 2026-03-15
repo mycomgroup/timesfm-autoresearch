@@ -246,12 +246,14 @@ result: StockResult = evaluate_stock(
 #   avg_return, rmse, status, description
 # status: "keep" | "eval_failed" | "timeout" | "no_data"
 
-# 评估整个分组
+# 评估整个分组（自动快照当前 experiment.py 配置到 configs.tsv）
 results: List[StockResult] = evaluate_group(
     symbols=["sz002594", "sh600519"],
     group="HS300",
     base_task_dir=Path("outputs"),
-    group_symbols=None,       # 同上
+    log_path="results.tsv",        # configs.tsv 写到同目录
+    notes="尝试 Ridge alpha=0.2",  # 可选，描述本轮改动
+    group_symbols=None,
 )
 ```
 
@@ -262,12 +264,29 @@ results: List[StockResult] = evaluate_group(
 ```python
 from timesfm_autoresearch.log import (
     init_log, append_result, append_round_separator,
-    write_top_k_csv, print_top_k_table
+    append_round_config, write_top_k_csv, print_top_k_table
 )
 
-init_log("results.tsv")                          # 创建文件并写表头（已存在则跳过）
+init_log("results.tsv")                          # 创建 results.tsv + configs.tsv（已存在则跳过）
 append_result("results.tsv", result)             # 追加一条 StockResult
 append_round_separator("results.tsv", round_num=1, best_roi_score=0.88)
+
+# ★ 每轮开始前记录本轮配置（便于追溯探索历史）
+append_round_config(
+    "results.tsv",
+    round_num=1,
+    config={
+        "FEATURE_SET": "basic",
+        "CONTEXT_LEN": 60,
+        "TRAIN_DAYS": 60,
+        "HORIZON": 1,
+        "TEST_DAYS": 60,
+        "TRAIN_SOURCE": "single",
+        "model": "Ridge(alpha=0.1)",
+    },
+    notes="尝试 Ridge alpha=0.2，对比上轮 0.1",
+)
+# 写入 configs.tsv（与 results.tsv 同目录），列：timestamp, round_num, config_json, notes
 
 write_top_k_csv(results, "top10.csv", k=10, min_roi_score=0.0)
 print_top_k_table(results, k=10)
@@ -304,8 +323,13 @@ LOOP FOREVER:
   1. 选择候选 Group（建议 Fast Track：3 组 × 5 只快速筛）
      symbols = get_group_symbols("HS300", ...)[:5]
 
-  2. 逐只评估
-     results = evaluate_group(symbols, group, base_task_dir=Path("outputs"))
+  2. 逐只评估（自动记录本轮配置到 configs.tsv）
+     results = evaluate_group(
+         symbols, group,
+         base_task_dir=Path("outputs"),
+         log_path="results.tsv",
+         notes="本轮改动说明，如：尝试 Ridge alpha=0.2",
+     )
 
   3. 记录结果
      for r in results:
