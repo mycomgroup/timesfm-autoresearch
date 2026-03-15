@@ -11,7 +11,7 @@ import pandas as pd
 
 from timesfm_cn_forecast.backtest import run_backtest
 from timesfm_cn_forecast.config import MARKET_DUCKDB, INDEX_DUCKDB
-from timesfm_autoresearch.setup import get_group_symbols
+from timesfm_cn_forecast.setup import get_group_symbols
 from timesfm_autoresearch.log import init_log, append_result, write_top_k_csv, print_top_k_table
 from timesfm_autoresearch.evaluate import StockResult
 

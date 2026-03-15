@@ -16,7 +16,7 @@ uv sync
 
 # 2. 检查前置条件
 uv run python -c "
-from timesfm_autoresearch.setup import check_prerequisites
+from timesfm_cn_forecast.setup import check_prerequisites
 missing = check_prerequisites()
 print('缺失:', missing if missing else '全部就绪')
 "

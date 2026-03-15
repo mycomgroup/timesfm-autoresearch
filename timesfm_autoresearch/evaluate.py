@@ -239,7 +239,7 @@ def evaluate_groups(
     groups 通常直接传 experiment.TARGET_GROUPS。
     """
     import random
-    from timesfm_autoresearch.setup import get_group_symbols
+    from timesfm_cn_forecast.setup import get_group_symbols
 
     group_results = []
     for group in groups:

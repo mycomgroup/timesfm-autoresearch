@@ -97,7 +97,7 @@ gr.stock_results    # List[StockResult]，个股明细
 
 ```python
 from timesfm_autoresearch.log import init_log, append_result, append_round_separator, write_top_k_csv
-from timesfm_autoresearch.setup import get_group_symbols, check_prerequisites
+from timesfm_cn_forecast.setup import get_group_symbols, check_prerequisites
 ```
 
 ---
