@@ -51,6 +51,26 @@ from .features import FeatureExtractor
 from dataclasses import dataclass
 from typing import List, Optional as _Opt
 
+TARGET_MODE_PRICE_DELTA = "price_delta"
+TARGET_MODE_RETURN = "return"
+BASE_MODE_TIMESFM = "timesfm"
+BASE_MODE_LAST_OBSERVED = "last_observed"
+
+
+def infer_base_mode(feature_names: List[str], mean: np.ndarray, scale: np.ndarray) -> str:
+    if "base_pred" not in feature_names:
+        return BASE_MODE_TIMESFM
+    idx = feature_names.index("base_pred")
+    try:
+        m = float(np.asarray(mean).reshape(-1)[idx])
+        sc = float(np.asarray(scale).reshape(-1)[idx])
+    except (IndexError, ValueError):
+        return BASE_MODE_TIMESFM
+    if abs(m) < 1e-9 and (sc < 1e-8 or abs(sc - 1.0) < 1e-6):
+        return BASE_MODE_LAST_OBSERVED
+    return BASE_MODE_TIMESFM
+
+
 @dataclass
 class AdapterWeights:
     coef: np.ndarray
@@ -60,6 +80,8 @@ class AdapterWeights:
     context_len: int
     horizon_len: int
     stock_code: _Opt[str] = None
+    target_mode: str = TARGET_MODE_PRICE_DELTA
+    base_mode: str = BASE_MODE_TIMESFM
 
 
 class LinearAdapter:
@@ -68,15 +90,31 @@ class LinearAdapter:
 
     def apply(self, features: np.ndarray) -> np.ndarray:
         """应用残差修正，返回 shape (N,) 的残差数组。"""
-        scaled = (features - self.weights.mean) / self.weights.scale
+        scale = self.weights.scale + 1e-9
+        scaled = (features - self.weights.mean) / scale
         ones = np.ones((scaled.shape[0], 1), dtype=np.float32)
         X_aug = np.concatenate([scaled, ones], axis=1)
         return X_aug @ self.weights.coef
+
+    def base_value(self, timesfm_point: float, last_observed: float) -> float:
+        if self.weights.base_mode == BASE_MODE_LAST_OBSERVED:
+            return float(last_observed)
+        return float(timesfm_point)
+
+    def adjust_point(self, features: np.ndarray, timesfm_point: float, last_observed: float) -> float:
+        raw = float(self.apply(features.reshape(1, -1))[0])
+        base = self.base_value(timesfm_point, last_observed)
+        delta = raw * float(last_observed) if self.weights.target_mode == TARGET_MODE_RETURN else raw
+        return base + delta
 
 
 def load_adapter(path: str) -> AdapterWeights:
     """从 .pth 文件加载适配器权重。"""
     data = torch.load(path, map_location="cpu", weights_only=False)
+    target_mode = data.get("target_mode") or TARGET_MODE_PRICE_DELTA
+    base_mode = data.get("base_mode") or infer_base_mode(
+        data["feature_names"], data["scaler_mean"], data["scaler_scale"]
+    )
     return AdapterWeights(
         coef=data["adapter_coef"],
         mean=data["scaler_mean"],
@@ -85,6 +123,8 @@ def load_adapter(path: str) -> AdapterWeights:
         context_len=data["context_len"],
         horizon_len=data["horizon_len"],
         stock_code=data.get("stock_code"),
+        target_mode=target_mode,
+        base_mode=base_mode,
     )
 
 def 默认模型目录() -> str:
@@ -171,21 +211,29 @@ class AdvancedStockModel:
         if not self.adapter:
             return pts, qts
 
-        # 3. 应用适配器修正 (仅针对点预测/中位数)
+        # 3. 应用适配器修正（与训练语义及 horizon 步索引对齐）
+        step = int(horizon) - 1
         adjusted_pts = pts.copy()
+        adjusted_qts = qts.copy()
+        expected_dim = len(self.adapter.weights.coef) - 1
         for i, context in enumerate(inputs):
-            base_val = pts[i, 0]
+            last_observed = float(context[-1])
+            timesfm_point = float(pts[i, step])
+            base_val = self.adapter.base_value(timesfm_point, last_observed)
             ohlcv_context = ohlcv_inputs[i] if ohlcv_inputs and len(ohlcv_inputs) > i else None
-            # 从适配器中读取训练时使用的特征集
             feature_names = self.adapter.weights.feature_names
             features = FeatureExtractor.compute(context, base_val, ohlcv_context=ohlcv_context, feature_names=feature_names)
-            
-            # 使用适配器修正
-            residual = self.adapter.apply(features.reshape(1, -1))[0]
-            adjusted_pts[i, 0] += residual
-            qts[i, :, :] += residual
+            if features.shape[0] != expected_dim:
+                raise ValueError(
+                    f"适配器特征维度不匹配: 期望 {expected_dim}, 实际 {features.shape[0]}。feature_names={feature_names}"
+                )
 
-        return adjusted_pts, qts
+            adapted_point = self.adapter.adjust_point(features, timesfm_point, last_observed)
+            shift = adapted_point - timesfm_point
+            adjusted_pts[i, step] = adapted_point
+            adjusted_qts[i, step, :] += shift
+
+        return adjusted_pts, adjusted_qts
 
 def load_advanced_model(
     model_dir: Optional[str] = None,

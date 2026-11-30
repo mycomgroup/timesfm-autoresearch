@@ -72,6 +72,8 @@ class AdapterWeights:
     context_len: int
     horizon_len: int
     stock_code: Optional[str] = None
+    target_mode: str = "return"
+    base_mode: str = "last_observed"
 
 
 @dataclass
@@ -79,8 +81,8 @@ class ExperimentResult:
     symbol: str
     group: str
     win_rate: float    # HitRate / 100，来自回测
-    roi: float         # 基于 MAPE 的 ROI 近似
-    avg_return: float
+    roi: float         # 真实扣费累计收益率（小数口径）
+    avg_return: float  # 真实扣费平均单期收益率（%）
     rmse: float
     horizon: int
     adapter_path: str
@@ -117,16 +119,18 @@ def run_experiment(
     history_csv  = task_dir / "history.csv"
 
     try:
-        if len(df_target) < CONTEXT_LEN + TEST_DAYS:
+        if len(df_target) < CONTEXT_LEN + TEST_DAYS + HORIZON:
             return _failed(symbol, group, "no_data")
 
         df_target.to_csv(history_csv, index=False)
 
-        # 训练 adapter
+        # 严格切分训练段：排除最后 TEST_DAYS 天（所有回测 target 都落在最后 TEST_DAYS 天内），杜绝数据泄漏。
+        df_train_target = _slice_train_frame(df_target)
         if TRAIN_SOURCE == "group" and group_dfs:
-            _train_from_group(group_dfs, adapter_path)
+            train_group_dfs = [_slice_train_frame(gdf) for gdf in group_dfs]
+            _train_from_group(train_group_dfs, adapter_path)
         else:
-            _train_from_single(df_target, adapter_path)
+            _train_from_single(df_train_target, adapter_path)
 
         # 回测评估
         stats_df = run_backtest(
@@ -146,14 +150,16 @@ def run_experiment(
 
         row      = stats_df.loc[stats_df["RMSE"].idxmin()]
         hit_rate = float(row["HitRate"])
-        mape     = float(row["MAPE"])
         rmse     = float(row["RMSE"])
+        avg_ret  = float(row.get("AvgRet", 0.0))
+        cum_ret  = float(row.get("CumRet", 0.0))
 
         return ExperimentResult(
             symbol=symbol, group=group,
             win_rate=hit_rate / 100.0,
-            roi=max(0.0, 1.0 - mape / 100.0),
-            avg_return=(1.0 - mape / 100.0) * 100.0,
+            # 使用真实扣费累计收益率（小数口径）替代旧版 1 - MAPE/100 伪 ROI
+            roi=cum_ret / 100.0,
+            avg_return=avg_ret,
             rmse=rmse, horizon=HORIZON,
             adapter_path=str(adapter_path),
             train_source=TRAIN_SOURCE, status="ok",
@@ -167,14 +173,21 @@ def run_experiment(
 # 训练逻辑（Agent 可修改）
 # ---------------------------------------------------------------------------
 
+def _slice_train_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """严格剔除最后 TEST_DAYS 行测试期数据，避免训练集看到测试期价格。"""
+    if len(df) <= TEST_DAYS:
+        return df.iloc[0:0].copy()
+    return df.iloc[:-TEST_DAYS].copy()
+
+
 def _train_from_single(df: pd.DataFrame, adapter_path: Path) -> None:
-    """用目标股票自身历史数据训练 adapter。"""
+    """用目标股票自身历史数据（已剔除测试期）训练 adapter。"""
     df = df.tail(TRAIN_DAYS + CONTEXT_LEN + HORIZON) if TRAIN_DAYS else df
     _fit_adapter([df], adapter_path, stock_code=None)
 
 
 def _train_from_group(group_dfs: List[pd.DataFrame], adapter_path: Path) -> None:
-    """用分组内所有股票的历史数据联合训练 adapter。"""
+    """用分组内所有股票的历史数据（均已剔除测试期）联合训练 adapter。"""
     frames = [
         df.tail(TRAIN_DAYS + CONTEXT_LEN + HORIZON) if TRAIN_DAYS else df
         for df in group_dfs
@@ -186,10 +199,10 @@ def _train_from_group(group_dfs: List[pd.DataFrame], adapter_path: Path) -> None
 
 
 def _fit_adapter(frames: List[pd.DataFrame], adapter_path: Path, stock_code: Optional[str]) -> None:
-    """从多个 DataFrame 提取样本并训练 adapter。"""
-    feature_names = get_feature_names(FEATURE_SET) + ["ma5", "ma10", "ma20", "volatility"]
+    """从多个 DataFrame 提取样本并训练 adapter（收益率目标 + 显式 base_mode 对齐推理）。"""
+    feature_names = get_feature_names(FEATURE_SET)
     ohlcv_cols    = ["open", "high", "low", "close", "volume"]
-    samples, targets, base_preds = [], [], []
+    samples, targets, base_preds, last_prices = [], [], [], []
 
     for df in frames:
         prices = df["value"].to_numpy(dtype=np.float32)
@@ -197,30 +210,28 @@ def _fit_adapter(frames: List[pd.DataFrame], adapter_path: Path, stock_code: Opt
         n = len(prices) - CONTEXT_LEN - HORIZON + 1
         for i in range(max(0, n)):
             ctx        = prices[i: i + CONTEXT_LEN]
-            target     = prices[i + CONTEXT_LEN + HORIZON - 1]
-            base_pred  = ctx[-1]
+            last_p     = float(ctx[-1])
+            target     = float(prices[i + CONTEXT_LEN + HORIZON - 1])
+            if last_p <= 0 or target <= 0:
+                continue
+            base_pred  = last_p
             ohlcv_ctx  = ohlcv[i: i + CONTEXT_LEN] if ohlcv is not None else None
             feats      = FeatureExtractor.compute(ctx, base_pred, ohlcv_ctx, feature_names)
-
-            # 增强特征：添加多尺度统计量
-            ma5 = np.mean(ctx[-5:]) if len(ctx) >= 5 else ctx[-1]
-            ma10 = np.mean(ctx[-10:]) if len(ctx) >= 10 else ctx[-1]
-            ma20 = np.mean(ctx[-20:]) if len(ctx) >= 20 else ctx[-1]
-            volatility = np.std(ctx[-20:]) if len(ctx) >= 20 else 0.0
-            feats = np.append(feats, [ma5, ma10, ma20, volatility])
 
             samples.append(feats)
             targets.append(target)
             base_preds.append(base_pred)
+            last_prices.append(last_p)
 
     if not samples:
         raise ValueError("无法生成训练样本，数据量不足。")
 
-    X    = np.nan_to_num(np.array(samples,    dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
-    y    = np.array(targets,    dtype=np.float32)
-    base = np.array(base_preds, dtype=np.float32)
+    X    = np.nan_to_num(np.array(samples,     dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    y    = np.array(targets,     dtype=np.float32)
+    base = np.array(base_preds,  dtype=np.float32)
+    last = np.array(last_prices, dtype=np.float32)
 
-    weights = train_linear_adapter(X, y, base, feature_names, stock_code)
+    weights = train_linear_adapter(X, y, base, feature_names, stock_code, last_prices=last)
     _save_adapter(weights, str(adapter_path))
 
 
@@ -234,14 +245,22 @@ def train_linear_adapter(
     base: np.ndarray,
     feature_names: List[str],
     stock_code: Optional[str] = None,
+    last_prices: Optional[np.ndarray] = None,
 ) -> AdapterWeights:
-    """训练线性残差适配器（Agent 可以换成 Ridge、非线性等）。"""
+    """训练线性残差适配器（默认相对收益率目标 + 较强 L2 正则）。"""
     scaler    = StandardScaler()
     X_scaled  = scaler.fit_transform(X)
-    residuals = y - base
+    raw_res   = np.asarray(y, dtype=np.float64) - np.asarray(base, dtype=np.float64)
+    if last_prices is not None:
+        last = np.asarray(last_prices, dtype=np.float64)
+        residuals = np.divide(raw_res, last, out=np.zeros_like(raw_res), where=np.abs(last) > 1e-8)
+        residuals = np.clip(residuals, -0.5, 0.5)
+        target_mode = "return"
+    else:
+        residuals = raw_res
+        target_mode = "price_delta"
 
-    # 使用 Ridge 回归替代最小二乘
-    model = Ridge(alpha=0.1, fit_intercept=True)  # 降低正则化强度
+    model = Ridge(alpha=10.0, fit_intercept=True)
     model.fit(X_scaled, residuals)
     coef = np.append(model.coef_, model.intercept_).astype(np.float32)
 
@@ -253,6 +272,8 @@ def train_linear_adapter(
         context_len=CONTEXT_LEN,
         horizon_len=HORIZON,
         stock_code=stock_code,
+        target_mode=target_mode,
+        base_mode="last_observed",
     )
 
 
@@ -269,6 +290,8 @@ def _save_adapter(weights: AdapterWeights, path: str) -> None:
         "context_len":  weights.context_len,
         "horizon_len":  weights.horizon_len,
         "stock_code":   weights.stock_code,
+        "target_mode":  weights.target_mode,
+        "base_mode":    weights.base_mode,
     }, path)
 
 
