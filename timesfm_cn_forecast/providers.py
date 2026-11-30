@@ -188,7 +188,13 @@ def _standardize_output(
         df["value"] = df["close"]
 
     target_cols = [c for c in ["date", "value", "open", "high", "low", "close", "volume"] if c in df.columns]
-    return df[target_cols].sort_values("date").reset_index(drop=True)
+    return (
+        df[target_cols]
+        .dropna(subset=["date"])
+        .sort_values("date")
+        .drop_duplicates(subset=["date"], keep="last")
+        .reset_index(drop=True)
+    )
 
 
 if __name__ == "__main__":

@@ -83,6 +83,33 @@ class AutoresearchFixesTests(unittest.TestCase):
         gap_idx = FEATURE_SETS["full_v2"].index("gap")
         self.assertEqual(float(f1[gap_idx]), -1.0)
 
+    def test_modeling_horizon_mismatch_batch_guard_and_provider_dedup(self) -> None:
+        from timesfm_cn_forecast.modeling import AdapterWeights, BASE_MODE_TIMESFM, TARGET_MODE_PRICE_DELTA
+        from timesfm_cn_forecast.providers import _standardize_output
+
+        class _MutatingBase(_FakeBaseModel):
+            def forecast(self, horizon: int, inputs: list[np.ndarray], **kwargs):
+                pts, qts = super().forecast(horizon=horizon, inputs=inputs, **kwargs)
+                inputs += [np.zeros(3, dtype=np.float32)] * 3
+                return pts, qts
+
+        w = AdapterWeights(
+            coef=np.array([1.0], dtype=np.float32), mean=np.array([], dtype=np.float32), scale=np.array([], dtype=np.float32),
+            feature_names=[], context_len=5, horizon_len=5, target_mode=TARGET_MODE_PRICE_DELTA, base_mode=BASE_MODE_TIMESFM,
+        )
+        m = AdvancedStockModel(base_model=_MutatingBase(), adapter=LinearAdapter(w))
+        user_inputs = [np.linspace(10.0, 12.0, 5, dtype=np.float32)]
+        pts, _ = m.forecast(inputs=user_inputs, horizon=5)
+        self.assertEqual(len(user_inputs), 1)
+        self.assertEqual(pts.shape, (1, 5))
+        with self.assertRaisesRegex(ValueError, "horizon"):
+            m.forecast(inputs=user_inputs, horizon=1)
+
+        raw = pd.DataFrame([{"date": "2026-03-02", "close": 10.0}, {"date": "2026-03-02", "close": 10.5}, {"date": "2026-03-03", "close": 11.0}])
+        dedup = _standardize_output(raw, "date", "close", "000001", extra_cols=[])
+        self.assertEqual(len(dedup), 2)
+        self.assertAlmostEqual(float(dedup.iloc[0]["close"]), 10.5)
+
 
 if __name__ == "__main__":
     unittest.main()
