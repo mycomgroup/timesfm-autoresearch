@@ -178,6 +178,9 @@ def evaluate_stock(
         win_rate=result.win_rate,
         horizon=result.horizon,
         train_source=result.train_source,
+        sharpe=result.sharpe,
+        max_dd=result.max_dd,
+        excess_roi=result.excess_roi,
     )
 
     return StockResult(

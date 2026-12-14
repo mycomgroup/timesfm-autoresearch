@@ -34,18 +34,27 @@ def _backtest_zero_shot(symbol: str, test_days: int, context_len: int, horizon: 
 
         row      = stats_df.loc[stats_df["RMSE"].idxmin()]
         hit_rate = float(row["HitRate"]) / 100.0
-        mape     = float(row["MAPE"])
         rmse     = float(row["RMSE"])
-        roi      = max(0.0, 1.0 - mape / 100.0)
+        avg_ret  = float(row.get("AvgRet", 0.0))
+        cum_ret  = float(row.get("CumRet", 0.0))
+        roi      = cum_ret / 100.0
 
         from timesfm_cn_forecast.score import calculate_roi_score
-        roi_score = calculate_roi_score(roi=roi, win_rate=hit_rate, horizon=horizon, train_source="single")
+        roi_score = calculate_roi_score(
+            roi=roi,
+            win_rate=hit_rate,
+            horizon=horizon,
+            train_source="single",
+            sharpe=float(row["Sharpe"]) if "Sharpe" in row else None,
+            max_dd=float(row["MaxDD"]) / 100.0 if "MaxDD" in row else None,
+            excess_roi=float(row["ExcessCumRet"]) / 100.0 if "ExcessCumRet" in row else None,
+        )
 
         return StockResult(
             symbol=symbol, group="zero_shot",
             roi_score=roi_score, roi=roi,
             win_rate=hit_rate, horizon=horizon,
-            avg_return=roi * 100.0, rmse=rmse,
+            avg_return=avg_ret, rmse=rmse,
             status="keep", description=f"zero_shot context={context_len}",
         )
     except Exception as e:

@@ -98,6 +98,9 @@ def calculate_metrics(
             "ExcessAvgRet": 0.0,
             "ExcessCumRet": 0.0,
             "IC": 0.0,
+            "Sharpe": 0.0,
+            "MaxDD": 0.0,
+            "TradeCount": 0.0,
             "DroppedSamples": float(dropped),
         }
 
@@ -138,6 +141,27 @@ def calculate_metrics(
     else:
         ic = 0.0
 
+    # 风险与换手指标：按非重叠子序列计算年化夏普与最大回撤
+    sub_sharpes = []
+    sub_mdds = []
+    ann_factor = np.sqrt(252.0 / h)
+    for k in range(h):
+        sub = net[k::h]
+        if len(sub) >= 2:
+            sd = float(np.std(sub, ddof=1))
+            sub_sharpes.append(float(np.mean(sub) / sd * ann_factor) if sd > eps else 0.0)
+        if len(sub) >= 1:
+            eq = np.cumprod(1.0 + sub)
+            peak = np.maximum.accumulate(np.concatenate([[1.0], eq]))[1:]
+            dd = eq / peak - 1.0
+            sub_mdds.append(float(np.min(dd)) * 100.0)
+    sharpe = float(np.mean(sub_sharpes)) if sub_sharpes else 0.0
+    max_dd = float(np.mean(sub_mdds)) if sub_mdds else 0.0
+    prev_sig = np.zeros_like(signals)
+    if len(signals) > h:
+        prev_sig[h:] = signals[:-h]
+    trade_count = float(np.sum(np.abs(signals - prev_sig) > 0.5))
+
     return {
         "MAE": mae,
         "RMSE": rmse,
@@ -153,6 +177,9 @@ def calculate_metrics(
         "ExcessAvgRet": avg_ret - bench_avg,
         "ExcessCumRet": cum_ret - bench_cum,
         "IC": ic,
+        "Sharpe": sharpe,
+        "MaxDD": max_dd,
+        "TradeCount": trade_count,
         "DroppedSamples": float(dropped),
     }
 
