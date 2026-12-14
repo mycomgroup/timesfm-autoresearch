@@ -1,6 +1,10 @@
 import os
+import pickle
 import sys
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 from pathlib import Path
 from typing import List, Optional, Union
 
@@ -109,8 +113,19 @@ class LinearAdapter:
 
 
 def load_adapter(path: str) -> AdapterWeights:
-    """从 .pth 文件加载适配器权重。"""
-    data = torch.load(path, map_location="cpu", weights_only=False)
+    """从 .pth 文件加载适配器权重（无 torch 环境自动回退 pickle）。"""
+    if torch is not None:
+        try:
+            data = torch.load(path, map_location="cpu", weights_only=False)
+        except Exception:
+            with open(path, "rb") as f:
+                data = pickle.load(f)
+    else:
+        try:
+            with open(path, "rb") as f:
+                data = pickle.load(f)
+        except Exception as exc:
+            raise ImportError(f"加载 torch 序列化权重 {path} 需要安装 torch: {exc}") from exc
     target_mode = data.get("target_mode") or TARGET_MODE_PRICE_DELTA
     base_mode = data.get("base_mode") or infer_base_mode(
         data["feature_names"], data["scaler_mean"], data["scaler_scale"]
@@ -186,7 +201,7 @@ class AdvancedStockModel:
     ):
         self.base_model = base_model
         self.adapter = adapter
-        self.device = torch.device("cpu")
+        self.device = torch.device("cpu") if torch is not None else "cpu"
         
         if self.base_model and hasattr(self.base_model, 'model'):
             self.base_model.model.to(self.device)

@@ -27,9 +27,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
 
+import pickle
 import numpy as np
 import pandas as pd
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 from sklearn.preprocessing import StandardScaler
 from sklearn.linear_model import Ridge
 
@@ -290,7 +294,7 @@ def train_linear_adapter(
 # ---------------------------------------------------------------------------
 
 def _save_adapter(weights: AdapterWeights, path: str) -> None:
-    torch.save({
+    payload = {
         "adapter_coef": weights.coef,
         "scaler_mean":  weights.mean,
         "scaler_scale": weights.scale,
@@ -300,7 +304,12 @@ def _save_adapter(weights: AdapterWeights, path: str) -> None:
         "stock_code":   weights.stock_code,
         "target_mode":  weights.target_mode,
         "base_mode":    weights.base_mode,
-    }, path)
+    }
+    if torch is not None:
+        torch.save(payload, path)
+    else:
+        with open(path, "wb") as f:
+            pickle.dump(payload, f)
 
 
 def _failed(symbol: str, group: str, status: str) -> ExperimentResult:
