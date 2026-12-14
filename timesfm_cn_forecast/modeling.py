@@ -201,16 +201,26 @@ class AdvancedStockModel:
         """
         进行预测。如果加载了适配器，则应用残差修正。
         """
-        if not self.base_model:
-            raise RuntimeError("基础 TimesFM 模型未加载。")
-
         horizon = int(horizon)
         if horizon <= 0:
             raise ValueError(f"horizon 必须为正整数，当前为 {horizon}。")
 
-        # 1. 基础预测（浅拷贝防止 TimesFM 在 batch_size > 1 时原地 padding 修改 inputs 列表）
-        pts, qts = self.base_model.forecast(horizon=horizon, inputs=list(inputs), **kwargs)
-        
+        skip_base = (
+            self.adapter is not None
+            and self.adapter.weights.base_mode == BASE_MODE_LAST_OBSERVED
+        )
+
+        if skip_base:
+            # base_mode=last_observed 时适配器不使用 TimesFM 输出，直接以最后观测值构造占位矩阵，避免无效大模型推理
+            last_vals = np.array([float(ctx[-1]) for ctx in inputs], dtype=np.float32)
+            pts = np.repeat(last_vals[:, None], horizon, axis=1)
+            qts = np.repeat(pts[:, :, None], 3, axis=2)
+        else:
+            if not self.base_model:
+                raise RuntimeError("基础 TimesFM 模型未加载。")
+            # 1. 基础预测（浅拷贝防止 TimesFM 在 batch_size > 1 时原地 padding 修改 inputs 列表）
+            pts, qts = self.base_model.forecast(horizon=horizon, inputs=list(inputs), **kwargs)
+
         # 2. 如果没有适配器，直接返回基础预测
         if not self.adapter:
             return pts, qts
@@ -251,16 +261,18 @@ def load_advanced_model(
     model_dir: Optional[str] = None,
     adapter_path: Optional[str] = None,
 ) -> AdvancedStockModel:
-    """加载高级模型。"""
-    if TimesFM_2p5_200M_torch is None:
-        raise ImportError("未发现 timesfm 库，请确保环境配置正确。")
-
-    base_model = 加载模型(model_dir)
-    
+    """加载高级模型；若适配器 base_mode=last_observed 则跳过加载 TimesFM 权重以大幅提速。"""
     adapter = None
     if adapter_path and os.path.exists(adapter_path):
         print(f"正在加载微调适配器: {adapter_path}")
         weights = load_adapter(adapter_path)
         adapter = LinearAdapter(weights)
-    
+
+    if adapter is not None and adapter.weights.base_mode == BASE_MODE_LAST_OBSERVED:
+        return AdvancedStockModel(base_model=None, adapter=adapter)
+
+    if TimesFM_2p5_200M_torch is None:
+        raise ImportError("未发现 timesfm 库，请确保环境配置正确。")
+
+    base_model = 加载模型(model_dir)
     return AdvancedStockModel(base_model, adapter)

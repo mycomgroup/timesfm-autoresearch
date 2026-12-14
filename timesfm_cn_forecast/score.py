@@ -1,21 +1,17 @@
-"""ROI_Score 计算模块（固定，不修改）。
+"""ROI_Score 计算模块（统一真实收益口径 + 风险惩罚，移除人为 group 偏置加分）。
 
-基础公式：
-  Score = 0.7 * ROI + 0.2 * WinRate - 0.1 * (horizon / 5)
+基础公式（兼容旧调用签名）：
+  - 若提供 excess_roi / sharpe / max_dd：
+      Score = 0.50 * excess_roi + 0.25 * roi + 0.15 * (win_rate - 0.5)
+              + 0.10 * clip(sharpe, -3, 3) / 3.0 - 0.50 * abs(max_dd)
+  - 若仅提供 roi / win_rate / horizon（向后兼容）：
+      Score = 0.70 * roi + 0.20 * win_rate - 0.10 * (horizon / 5)
 
-训练来源加分（归一化到同一量纲）：
-  - "single": 无加分（基准）
-  - "group":  +0.05，反映 group 训练的泛化稳定性溢价
-
-最终分数统一归一化，跨来源可直接比较。
+注：移除了旧版对 train_source="group" 硬编码 +0.05 的人为加分，避免扭曲实验搜索方向。
 """
 
-from typing import List
+from typing import List, Optional
 
-# group 训练相对 single 训练的稳定性溢价
-_GROUP_BONUS = 0.05
-
-# 合法的训练来源
 TRAIN_SOURCES = {"single", "group"}
 
 
@@ -24,8 +20,11 @@ def calculate_roi_score(
     win_rate: float,
     horizon: int,
     train_source: str = "single",
+    sharpe: Optional[float] = None,
+    max_dd: Optional[float] = None,
+    excess_roi: Optional[float] = None,
 ) -> float:
-    """计算单只股票的 ROI_Score。"""
+    """计算单只股票的 ROI_Score（去偏置、可选风险调整）。"""
     if not (0.0 <= win_rate <= 1.0):
         raise ValueError(f"win_rate 必须在 [0,1]，实际: {win_rate}")
     if horizon not in {1, 5}:
@@ -33,18 +32,25 @@ def calculate_roi_score(
     if train_source not in TRAIN_SOURCES:
         raise ValueError(f"train_source 必须在 {TRAIN_SOURCES}，实际: {train_source}")
 
-    base = 0.7 * roi + 0.2 * win_rate - 0.1 * (horizon / 5)
-    bonus = _GROUP_BONUS if train_source == "group" else 0.0
-    return round(base + bonus, 4)
+    if sharpe is not None or max_dd is not None or excess_roi is not None:
+        ex = roi if excess_roi is None else float(excess_roi)
+        sh = 0.0 if sharpe is None else max(-3.0, min(3.0, float(sharpe)))
+        dd = 0.0 if max_dd is None else abs(float(max_dd))
+        score = (
+            0.50 * ex
+            + 0.25 * float(roi)
+            + 0.15 * (float(win_rate) - 0.5)
+            + 0.10 * (sh / 3.0)
+            - 0.50 * dd
+        )
+        return round(score, 4)
+
+    base = 0.7 * float(roi) + 0.2 * float(win_rate) - 0.1 * (horizon / 5)
+    return round(base, 4)
 
 
 def calculate_group_score(roi_scores: List[float]) -> dict:
-    """
-    从一组股票的 ROI_Score 列表计算组级别聚合指标。
-
-    Returns:
-        dict with keys: mean, median, std, min, max, count
-    """
+    """从一组股票的 ROI_Score 列表计算组级别聚合指标。"""
     if not roi_scores:
         return {"mean": 0.0, "median": 0.0, "std": 0.0, "min": 0.0, "max": 0.0, "count": 0}
 

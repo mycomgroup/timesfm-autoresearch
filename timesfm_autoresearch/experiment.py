@@ -88,6 +88,10 @@ class ExperimentResult:
     adapter_path: str
     train_source: str  # "single" | "group"
     status: str        # "ok" | "failed" | "no_data"
+    sharpe: float = 0.0
+    max_dd: float = 0.0
+    excess_roi: float = 0.0
+    ic: float = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -163,6 +167,10 @@ def run_experiment(
             rmse=rmse, horizon=HORIZON,
             adapter_path=str(adapter_path),
             train_source=TRAIN_SOURCE, status="ok",
+            sharpe=float(row.get("Sharpe", 0.0)),
+            max_dd=float(row.get("MaxDD", 0.0)) / 100.0,
+            excess_roi=float(row.get("ExcessCumRet", 0.0)) / 100.0,
+            ic=float(row.get("IC", 0.0)),
         )
 
     except Exception as e:
